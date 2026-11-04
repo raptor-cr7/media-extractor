@@ -3,9 +3,10 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>RAPTOR Media Extractor — Extract Images & Videos from Any Website</title>
-<meta name="description" content="Paste any website link and extract all available media links — images, videos and audio — in one click.">
+<title>RAPTOR Media Extractor — Extract Images, Videos & Live Streams from Any Website</title>
+<meta name="description" content="Paste any website link and extract all available media links — images, videos, audio and live HLS & DASH streams — in one click.">
 <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.13/dist/hls.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/dashjs@4.7.4/dist/dash.all.min.js"></script>
 <style>
   :root{
     --bg:#060607; --ink:#f4f4f6; --mut:#9a9aa5; --line:rgba(255,255,255,.09);
@@ -64,6 +65,11 @@
   .badge.img{background:rgba(34,211,238,.85);color:#04121a}
   .badge.vid{background:rgba(129,140,248,.9);color:#0a0a18}
   .badge.aud{background:rgba(52,211,153,.85);color:#04150d}
+  .badge.live{background:rgba(220,38,38,.94);color:#fff}
+  .badge.live .dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#fff;margin-right:5px;animation:pulse 1.2s ease-in-out infinite}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.25}}
+  .badge.stream{background:rgba(129,140,248,.9);color:#0a0a18}
+  .pill[data-f="live"].on{background:#dc2626;border-color:#dc2626;color:#fff}
   .card.broken .thumb img{opacity:.35}
   .card.broken .badge{background:rgba(220,60,60,.85)}
   .card .foot{padding:11px 12px;display:flex;flex-direction:column;gap:9px}
@@ -89,7 +95,7 @@
   </header>
 
   <h1>Extract every <span class="grad">image &amp; video</span><br>from any website.</h1>
-  <p class="sub">Paste a website link below and this tool pulls out all the media on that page — images, videos and audio — as a gallery of direct links you can preview, copy or open.</p>
+  <p class="sub">Paste a website link below and this tool pulls out all the media on that page — images, videos and audio — as a gallery of direct links you can preview, copy or open. It also finds live HLS &amp; DASH streams and marks the ones that are live right now.</p>
 
   <div class="glass extractor">
     <div class="inrow">
@@ -101,6 +107,7 @@
       <button class="chip sample" data-u="https://en.wikipedia.org/wiki/Cat">Wikipedia — Cat</button>
       <button class="chip sample" data-u="https://commons.wikimedia.org/wiki/Main_Page">Wikimedia Commons</button>
       <button class="chip sample" data-u="https://www.w3schools.com/html/html5_video.asp">W3Schools — Video page</button>
+      <button class="chip sample" data-u="https://demo.unified-streaming.com/k8s/features/stable/video/tears-of-steel/tears-of-steel.ism/.m3u8">Test stream (.m3u8)</button>
     </div>
   </div>
 
@@ -109,6 +116,7 @@
     <button class="pill on" data-f="all">All</button>
     <button class="pill" data-f="image">Images</button>
     <button class="pill" data-f="video">Videos</button>
+    <button class="pill" data-f="live">🔴 Live</button>
     <button class="pill" data-f="audio">Audio</button>
     <button class="btn" id="copyAllBtn">Copy all links</button>
   </div>
@@ -116,7 +124,7 @@
   <div class="grid" id="grid"></div>
   <div class="glass empty" id="empty">Nothing extracted yet.<br>Paste a link above and tap <b>Extract media</b>.</div>
 
-  <p class="note">Works on public web pages. Pages that need a login, or sites that block outside readers, may return little or nothing.<br>Everything runs in your browser — the pages you check are not stored anywhere.</p>
+  <p class="note">Works on public web pages. Pages that need a login, or sites that block outside readers, may return little or nothing.<br>Live streams are verified by reading the stream playlist — no end marker means it is live right now. You can also paste a .m3u8 or .mpd link directly.<br>Everything runs in your browser — the pages you check are not stored anywhere.</p>
 </div>
 <div id="toast"></div>
 
@@ -134,7 +142,7 @@ function copyText(txt,msg){
   function fallback(){ var ta=document.createElement('textarea'); ta.value=txt; ta.style.position='fixed'; ta.style.opacity='0'; document.body.appendChild(ta); ta.select(); try{ document.execCommand('copy'); done(); }catch(e){ toast('Copy failed — long-press the link instead.'); } ta.remove(); }
 }
 
-var IMG_EXT=/\.(jpe?g|png|gif|webp|svg|avif|bmp|ico|tiff?)$/i, VID_EXT=/\.(mp4|webm|mov|m4v|m3u8|mkv|avi|ogv)$/i, AUD_EXT=/\.(mp3|ogg|wav|m4a|flac|aac|oga)$/i;
+var IMG_EXT=/\.(jpe?g|png|gif|webp|svg|avif|bmp|ico|tiff?)$/i, VID_EXT=/\.(mp4|webm|mov|m4v|m3u8|mpd|mkv|avi|ogv)$/i, AUD_EXT=/\.(mp3|ogg|wav|m4a|flac|aac|oga)$/i;
 function classify(u){
   var path=String(u).split(/[?#]/)[0];
   if(VID_EXT.test(path)) return 'video';
@@ -142,6 +150,7 @@ function classify(u){
   if(IMG_EXT.test(path)) return 'image';
   return null;
 }
+function isStream(u){ return /\.(m3u8|mpd)$/i.test(String(u).split(/[?#]/)[0]); }
 function resolve(raw,base){
   if(!raw) return null;
   raw=String(raw).trim();
@@ -156,7 +165,10 @@ function extractMedia(html,pageUrl){
     var u=resolve(raw,pageUrl); if(!u||seen[u]) return;
     if(/\/wiki\/(File|Image):/i.test(u)) return; /* wiki file-description pages are webpages, not media files */
     var type=hint||classify(u); if(!type) return;
-    seen[u]=1; found.push({url:u,type:type});
+    seen[u]=1;
+    var item={url:u,type:type};
+    if(type==='video'&&isStream(u)){ item.stream=true; item.live=null; }
+    found.push(item);
   }
   /* page share media */
   ['meta[property="og:image"]','meta[property="og:image:url"]','meta[name="twitter:image"]','meta[name="twitter:image:src"]'].forEach(function(sel){
@@ -204,6 +216,66 @@ function extractMedia(html,pageUrl){
   return found;
 }
 
+/* --- live stream check: a stream is LIVE when its playlist has no end marker --- */
+function fetchTextTry(url){
+  var tries=[
+    url,
+    'https://r.jina.ai/'+url,
+    'https://api.allorigins.win/raw?url='+encodeURIComponent(url)
+  ];
+  var chain=Promise.resolve('');
+  tries.forEach(function(t){
+    chain=chain.then(function(got){
+      if(got) return got;
+      var ctrl=('AbortController' in window)?new AbortController():null;
+      var to=ctrl?setTimeout(function(){ ctrl.abort(); },8000):null;
+      var opts={}; if(ctrl) opts.signal=ctrl.signal;
+      return fetch(t,opts).then(function(r){
+        if(to) clearTimeout(to);
+        if(!r.ok) throw new Error('http '+r.status);
+        return r.text();
+      }).then(function(txt){ return (txt&&txt.length>20)?txt:''; }).catch(function(){ return ''; });
+    });
+  });
+  return chain;
+}
+function checkStreamLive(item){
+  /* true = live, false = recorded, null = could not verify */
+  var u=item.url, isMpd=/\.mpd($|[?#])/i.test(u);
+  return fetchTextTry(u).then(function(txt){
+    if(!txt) return null;
+    if(isMpd){
+      if(/type\s*=\s*["']dynamic["']/i.test(txt)) return true;
+      if(/type\s*=\s*["']static["']/i.test(txt)) return false;
+      return null;
+    }
+    if(!/#EXTM3U/i.test(txt)) return null;
+    if(/#EXT-X-STREAM-INF/i.test(txt)){
+      /* master playlist — follow the first variant and check that instead */
+      var lines=txt.split(/\r?\n/), variant=null;
+      for(var i=0;i<lines.length;i++){
+        if(/#EXT-X-STREAM-INF/i.test(lines[i])&&lines[i+1]&&lines[i+1].trim()&&lines[i+1].charAt(0)!=='#'){ variant=lines[i+1].trim(); break; }
+      }
+      if(!variant) return null;
+      var vurl=resolve(variant,u); if(!vurl) return null;
+      return fetchTextTry(vurl).then(function(vtxt){
+        if(!vtxt||!/#EXTM3U/i.test(vtxt)) return null;
+        return !/#EXT-X-ENDLIST/i.test(vtxt);
+      });
+    }
+    return !/#EXT-X-ENDLIST/i.test(txt);
+  }).catch(function(){ return null; });
+}
+function verifyLive(list){
+  var streams=list.filter(function(it){ return it.stream; });
+  if(!streams.length) return Promise.resolve(0);
+  var liveCount=0, chain=Promise.resolve();
+  streams.forEach(function(it){
+    chain=chain.then(function(){ return checkStreamLive(it).then(function(res){ it.live=res; if(res===true) liveCount++; }); });
+  });
+  return chain.then(function(){ return liveCount; });
+}
+
 var FETCHERS=[
   { build:function(u){ return u; }, json:false },
   { build:function(u){ return 'https://r.jina.ai/'+u; }, json:false, headers:{'X-Return-Format':'html'} },
@@ -242,28 +314,34 @@ var grid=$('#grid'), bar=$('#bar'), statsEl=$('#stats'), emptyEl=$('#empty');
 emptyEl.classList.add('show');
 
 function counts(){
-  var c={image:0,video:0,audio:0};
-  items.forEach(function(it){ c[it.type]++; });
+  var c={image:0,video:0,audio:0,live:0};
+  items.forEach(function(it){ c[it.type]++; if(it.live===true) c.live++; });
   return c;
 }
 function render(){
   var c=counts();
   var host=''; try{ host=new URL(currentPage).hostname; }catch(e){}
-  statsEl.innerHTML='Found <b>'+items.length+'</b> media on <b>'+esc(host)+'</b> — '+c.image+' images · '+c.video+' videos · '+c.audio+' audio';
+  statsEl.innerHTML='Found <b>'+items.length+'</b> media on <b>'+esc(host)+'</b> — '+c.image+' images · '+c.video+' videos · '+c.audio+' audio'+(c.live?' · 🔴 '+c.live+' live':'');
   document.querySelectorAll('.pill').forEach(function(p){
     var f=p.getAttribute('data-f');
     p.classList.toggle('on', f===filter);
     var n = f==='all'? items.length : c[f];
-    p.textContent=(f==='all'?'All':f.charAt(0).toUpperCase()+f.slice(1))+' ('+n+')';
+    var label = f==='all'?'All':(f==='live'?'🔴 Live':f.charAt(0).toUpperCase()+f.slice(1));
+    p.textContent=label+' ('+n+')';
   });
-  var show=items.filter(function(it){ return filter==='all'||it.type===filter; });
+  var show=items.filter(function(it){ return filter==='all'||(filter==='live'?it.live===true:it.type===filter); });
   grid.innerHTML=show.map(function(it,i){
     var media='';
     if(it.type==='image') media='<img loading="lazy" decoding="async" src="'+esc(it.url)+'" alt="" onerror="this.closest(\'.card\').classList.add(\'broken\')">';
-    else if(it.type==='video') media='<video controls preload="metadata" src="'+esc(it.url)+'" data-hls="'+(/\.m3u8($|\?)/i.test(it.url)?'1':'')+'"></video>';
+    else if(it.type==='video') media='<video controls preload="metadata" src="'+esc(it.url)+'" data-hls="'+(/\.m3u8($|\?)/i.test(it.url)?'1':'')+'" data-dash="'+(/\.mpd($|\?)/i.test(it.url)?'1':'')+'"></video>';
     else media='<audio controls preload="metadata" src="'+esc(it.url)+'"></audio>';
     var badge = it.type==='image'?'Image':(it.type==='video'?'Video':'Audio');
     var cls = it.type==='image'?'img':(it.type==='video'?'vid':'aud');
+    if(it.type==='video'&&it.stream){
+      if(it.live===true){ badge='<span class="dot"></span>Live'; cls='live'; }
+      else if(it.live===false){ badge='Video'; cls='vid'; }
+      else { badge='Stream'; cls='stream'; }
+    }
     return '<div class="card glass"><div class="thumb">'+media+'<span class="badge '+cls+'">'+badge+'</span></div>'
       +'<div class="foot"><div class="url">'+esc(it.url)+'</div>'
       +'<div class="acts"><button class="btn" data-copy="'+esc(it.url)+'">Copy link</button>'
@@ -273,6 +351,12 @@ function render(){
   if(window.Hls && Hls.isSupported()){
     Array.prototype.forEach.call(grid.querySelectorAll('video[data-hls="1"]'),function(v){
       try{ var h=new Hls(); h.loadSource(v.getAttribute('src')); h.attachMedia(v); }catch(e){}
+    });
+  }
+  /* attach dash.js to any .mpd previews */
+  if(window.dashjs){
+    Array.prototype.forEach.call(grid.querySelectorAll('video[data-dash="1"]'),function(v){
+      try{ var p=dashjs.MediaPlayer().create(); p.initialize(v, v.getAttribute('src'), true); }catch(e){}
     });
   }
   emptyEl.classList.toggle('show', !show.length);
@@ -303,7 +387,21 @@ function extract(){
   if(!url){ toast('Paste a website link first.'); return; }
   currentPage=url;
   var direct=classify(url);
-  if(direct){ items=[{url:url,type:direct}]; bar.classList.add('show'); filter='all'; render(); toast('That link is itself a '+direct+' file.'); return; }
+  if(direct){
+    var one={url:url,type:direct};
+    if(direct==='video'&&isStream(url)){ one.stream=true; one.live=null; }
+    items=[one]; bar.classList.add('show'); filter='all'; render();
+    if(one.stream){
+      toast('That link is a stream — checking if it is live…');
+      verifyLive(items).then(function(n){
+        render();
+        if(n>0){ filter='live'; render(); toast('This stream is 🔴 LIVE right now.'); }
+        else if(one.live===false) toast('This stream is a recorded video, not live.');
+        else toast('Could not verify live status — the player above still works.');
+      });
+    } else toast('That link is itself a '+direct+' file.');
+    return;
+  }
   goBtn.disabled=true; goBtn.textContent='Extracting…';
   fetchItems(url).then(function(res){
     items=res.items;
@@ -311,6 +409,7 @@ function extract(){
     if(items.length) toast('Found '+items.length+' media links.');
     else if(res.ok) toast('No media found on that page.');
     else toast('Could not read that page — it may block extractors or need a login.');
+    verifyLive(items).then(function(n){ render(); if(n>0) toast('🔴 '+n+' live stream'+(n>1?'s':'')+' found — tap the Live filter.'); });
   }).catch(function(){
     toast('Could not read that page — it may block extractors or need a login.');
   }).then(function(){ goBtn.disabled=false; goBtn.textContent='Extract media'; });
