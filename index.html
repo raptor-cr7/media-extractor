@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>RAPTOR Media Extractor — Extract Images, Videos & Live Streams from Any Website</title>
 <meta name="description" content="Paste any website link and extract all available media links — images, videos, audio and live HLS & DASH streams — in one click.">
-<script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.13/dist/hls.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/dashjs@4.7.4/dist/dash.all.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/hls.js@1.5.13/dist/hls.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/dashjs@4.7.4/dist/dash.all.min.js"></script>
 <style>
   :root{
     --bg:#060607; --ink:#f4f4f6; --mut:#9a9aa5; --line:rgba(255,255,255,.09);
@@ -217,27 +217,31 @@ function extractMedia(html,pageUrl){
 }
 
 /* --- live stream check: a stream is LIVE when its playlist has no end marker --- */
+/* tries all mirrors AT ONCE and takes the first one that answers — no waiting in line */
 function fetchTextTry(url){
   var tries=[
     url,
     'https://r.jina.ai/'+url,
     'https://api.allorigins.win/raw?url='+encodeURIComponent(url)
   ];
-  var chain=Promise.resolve('');
-  tries.forEach(function(t){
-    chain=chain.then(function(got){
-      if(got) return got;
+  return new Promise(function(resolve){
+    var done=false, settled=0;
+    function finish(v){ if(!done){ done=true; resolve(v||''); } }
+    function oneBad(){ settled++; if(settled>=tries.length) finish(''); }
+    tries.forEach(function(t){
       var ctrl=('AbortController' in window)?new AbortController():null;
-      var to=ctrl?setTimeout(function(){ ctrl.abort(); },8000):null;
+      var to=ctrl?setTimeout(function(){ ctrl.abort(); },6000):null;
       var opts={}; if(ctrl) opts.signal=ctrl.signal;
-      return fetch(t,opts).then(function(r){
+      fetch(t,opts).then(function(r){
         if(to) clearTimeout(to);
         if(!r.ok) throw new Error('http '+r.status);
         return r.text();
-      }).then(function(txt){ return (txt&&txt.length>20)?txt:''; }).catch(function(){ return ''; });
+      }).then(function(txt){
+        if(txt&&txt.length>20) finish(txt); else oneBad();
+      }).catch(function(){ if(to) clearTimeout(to); oneBad(); });
     });
+    setTimeout(function(){ finish(''); },6500);
   });
-  return chain;
 }
 function checkStreamLive(item){
   /* true = live, false = recorded, null = could not verify */
@@ -269,44 +273,59 @@ function checkStreamLive(item){
 function verifyLive(list){
   var streams=list.filter(function(it){ return it.stream; });
   if(!streams.length) return Promise.resolve(0);
-  var liveCount=0, chain=Promise.resolve();
-  streams.forEach(function(it){
-    chain=chain.then(function(){ return checkStreamLive(it).then(function(res){ it.live=res; if(res===true) liveCount++; }); });
+  /* check all streams at once instead of one after another */
+  return Promise.all(streams.map(function(it){
+    return checkStreamLive(it).then(function(res){ it.live=res; return res===true?1:0; }).catch(function(){ return 0; });
+  })).then(function(ns){
+    var n=0; ns.forEach(function(x){ n+=x; }); return n;
   });
-  return chain.then(function(){ return liveCount; });
 }
 
 var FETCHERS=[
   { build:function(u){ return u; }, json:false },
   { build:function(u){ return 'https://r.jina.ai/'+u; }, json:false, headers:{'X-Return-Format':'html'} },
   { build:function(u){ return 'https://api.allorigins.win/raw?url='+encodeURIComponent(u); }, json:false },
-  { build:function(u){ return 'https://r.jina.ai/'+u; }, json:false },
   { build:function(u){ return 'https://api.codetabs.com/v1/proxy?quest='+encodeURIComponent(u); }, json:false },
   { build:function(u){ return 'https://api.cors.lol/?url='+encodeURIComponent(u); }, json:false },
   { build:function(u){ return 'https://api.allorigins.win/get?url='+encodeURIComponent(u); }, json:true }
 ];
+/* fire ALL fetchers AT ONCE and take the first good answer — the old version tried
+   them one after another, so one slow service (15s) held up everything behind it */
 function fetchItems(pageUrl){
-  var anyOk=false, best=[];
-  var chain=Promise.resolve();
-  FETCHERS.forEach(function(f){
-    chain=chain.then(function(){
-      if(best.length>=15) return;
-      var ctrl=('AbortController' in window)?new AbortController():null;
-      var to=ctrl?setTimeout(function(){ ctrl.abort(); },15000):null;
-      var opts={}; if(ctrl) opts.signal=ctrl.signal; if(f.headers) opts.headers=f.headers;
-      return fetch(f.build(pageUrl), opts).then(function(r){
-        if(to) clearTimeout(to);
-        if(!r.ok) throw new Error('http '+r.status);
-        return f.json? r.json().then(function(j){ return j&&j.contents? String(j.contents):''; }) : r.text();
-      }).then(function(txt){
-        if(!txt||txt.length<120) return;
-        anyOk=true;
-        var foundItems=extractMedia(txt,pageUrl);
-        if(foundItems.length>best.length) best=foundItems;
-      }).catch(function(){});
+  var ctrls=[];
+  function one(f){
+    var ctrl=('AbortController' in window)?new AbortController():null;
+    if(ctrl) ctrls.push(ctrl);
+    var to=ctrl?setTimeout(function(){ ctrl.abort(); },10000):null;
+    var opts={}; if(ctrl) opts.signal=ctrl.signal; if(f.headers) opts.headers=f.headers;
+    return fetch(f.build(pageUrl),opts).then(function(r){
+      if(to) clearTimeout(to);
+      if(!r.ok) throw new Error('http '+r.status);
+      return f.json? r.json().then(function(j){ return j&&j.contents? String(j.contents):''; }) : r.text();
+    }).then(function(txt){
+      if(!txt||txt.length<120) return null;
+      return extractMedia(txt,pageUrl);
+    }).catch(function(){ if(to) clearTimeout(to); return null; });
+  }
+  return new Promise(function(resolve){
+    var best=[], settled=0, done=false, anyOk=false;
+    function finish(){
+      if(done) return; done=true;
+      ctrls.forEach(function(c){ try{ c.abort(); }catch(e){} });
+      resolve({items:best, ok:anyOk});
+    }
+    FETCHERS.forEach(function(f){
+      one(f).then(function(found){
+        if(done) return;
+        settled++;
+        if(found&&found.length){ anyOk=true; if(found.length>best.length) best=found; }
+        if(best.length>=15){ finish(); return; }
+        if(settled>=FETCHERS.length) finish();
+      });
     });
+    /* hard cap: never wait longer than 12s in total */
+    setTimeout(finish,12000);
   });
-  return chain.then(function(){ return {items:best, ok:anyOk}; });
 }
 
 var items=[], filter='all';
