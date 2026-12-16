@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>RAPTOR Media Extractor — Extract Images, Videos & Live Streams from Any Website</title>
-<meta name="description" content="Paste any website link and extract all available media links — images, videos, audio and live HLS & DASH streams — in one click.">
+<title>RAPTOR Media Extractor — Extract Media & View Website Source Code</title>
+<meta name="description" content="Paste any website link and extract all available media links — images, videos, audio and live HLS & DASH streams — or view the full website source code in one click.">
 <script defer src="https://cdn.jsdelivr.net/npm/hls.js@1.5.13/dist/hls.min.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/dashjs@4.7.4/dist/dash.all.min.js"></script>
 <style>
@@ -79,6 +79,15 @@
   .empty{display:none;text-align:center;color:var(--mut);padding:44px 18px;font-size:14.5px;line-height:1.6;margin-top:16px}
   .empty.show{display:block}
   .note{margin-top:26px;color:var(--mut);font-size:12.5px;line-height:1.6;text-align:center}
+  .source{display:none;margin-top:20px;padding:16px}
+  .source.show{display:block}
+  .source-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .source-head h2{font-size:18px;margin-right:auto}
+  .source-meta{color:var(--mut);font-size:12.5px;width:100%;word-break:break-all;line-height:1.5}
+  .source-search{flex:1;min-width:190px;background:rgba(0,0,0,.4);border:1px solid var(--line);border-radius:11px;color:var(--ink);padding:10px 12px;font-size:13.5px;outline:none}
+  .source-search:focus{border-color:rgba(34,211,238,.55)}
+  .source-code{margin-top:13px;max-height:68vh;overflow:auto;background:rgba(0,0,0,.55);border:1px solid var(--line);border-radius:13px;padding:14px;font:12.5px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre;color:#d7f9ff;-webkit-overflow-scrolling:touch}
+  .source-code mark{background:rgba(34,211,238,.38);color:#fff;border-radius:3px}
   #toast{
     position:fixed;left:50%;bottom:26px;transform:translateX(-50%) translateY(20px);opacity:0;pointer-events:none;
     background:rgba(18,18,22,.92);border:1px solid var(--line);color:var(--ink);padding:11px 18px;border-radius:12px;
@@ -95,12 +104,13 @@
   </header>
 
   <h1>Extract every <span class="grad">image &amp; video</span><br>from any website.</h1>
-  <p class="sub">Paste a website link below and this tool pulls out all the media on that page — images, videos and audio — as a gallery of direct links you can preview, copy or open. It also finds live HLS &amp; DASH streams and marks the ones that are live right now.</p>
+  <p class="sub">Paste a website link below and this tool pulls out all the media on that page — images, videos and audio — as a gallery of direct links you can preview, copy or open. It also finds live HLS &amp; DASH streams and marks the ones that are live right now. Tap <b>View source</b> to see the full HTML source code of the website.</p>
 
   <div class="glass extractor">
     <div class="inrow">
       <input id="pageUrl" type="url" placeholder="Paste a website link — e.g. https://example.com/page" autocomplete="off" spellcheck="false">
       <button class="btn primary" id="goBtn">Extract media</button>
+      <button class="btn" id="sourceBtn">&lt;/&gt; View source</button>
     </div>
     <div class="samples">
       <span>Try:</span>
@@ -124,7 +134,19 @@
   <div class="grid" id="grid"></div>
   <div class="glass empty" id="empty">Nothing extracted yet.<br>Paste a link above and tap <b>Extract media</b>.</div>
 
-  <p class="note">Works on public web pages. Pages that need a login, or sites that block outside readers, may return little or nothing.<br>Live streams are verified by reading the stream playlist — no end marker means it is live right now. You can also paste a .m3u8 or .mpd link directly.<br>Everything runs in your browser — the pages you check are not stored anywhere.</p>
+  <section class="glass source" id="sourcePanel" aria-label="Website source code">
+    <div class="source-head">
+      <h2>&lt;/&gt; Full source code</h2>
+      <input class="source-search" id="sourceSearch" type="search" placeholder="Search in source…" autocomplete="off" spellcheck="false">
+      <button class="btn" id="copySourceBtn">Copy source</button>
+      <button class="btn" id="downloadSourceBtn">Download .html</button>
+      <button class="btn" id="closeSourceBtn">Close</button>
+      <div class="source-meta" id="sourceMeta"></div>
+    </div>
+    <pre class="source-code" id="sourceCode"></pre>
+  </section>
+
+  <p class="note">Works on public web pages. Pages that need a login, or sites that block outside readers, may return little or nothing.<br>Live streams are verified by reading the stream playlist — no end marker means it is live right now. You can also paste a .m3u8 or .mpd link directly.<br>View source shows the full HTML returned for that page; some sites may block outside readers or need a login.<br>Everything runs in your browser — the pages you check are not stored anywhere.</p>
 </div>
 <div id="toast"></div>
 
@@ -328,6 +350,63 @@ function fetchItems(pageUrl){
   });
 }
 
+/* --- full source code viewer: same reader routes, returns the raw HTML text --- */
+function fetchSource(pageUrl){
+  return new Promise(function(resolve){
+    var settled=0, done=false, best='';
+    function finish(v){ if(!done){ done=true; resolve(v||best||''); } }
+    FETCHERS.forEach(function(f){
+      var ctrl=('AbortController' in window)?new AbortController():null;
+      var to=ctrl?setTimeout(function(){ ctrl.abort(); },12000):null;
+      var opts={}; if(ctrl) opts.signal=ctrl.signal; if(f.headers) opts.headers=f.headers;
+      fetch(f.build(pageUrl),opts).then(function(r){
+        if(to) clearTimeout(to);
+        if(!r.ok) throw new Error('http '+r.status);
+        return f.json? r.json().then(function(j){ return j&&j.contents? String(j.contents):''; }) : r.text();
+      }).then(function(txt){
+        settled++;
+        if(txt&&txt.length>best.length) best=txt;
+        /* a real HTML document is good enough — do not wait for slower mirrors */
+        if(best.length>500&&/<(!doctype|html|head|body)[\s>]/i.test(best)) finish(best);
+        else if(settled>=FETCHERS.length) finish(best);
+      }).catch(function(){ if(to) clearTimeout(to); settled++; if(settled>=FETCHERS.length) finish(best); });
+    });
+    setTimeout(function(){ finish(best); },13000);
+  });
+}
+var sourceText='', sourceUrl='';
+function renderSource(){
+  var q=$('#sourceSearch').value.trim();
+  var codeEl=$('#sourceCode');
+  if(!q){ codeEl.textContent=sourceText; return; }
+  var lower=sourceText.toLowerCase(), needle=q.toLowerCase(), out='', pos=0, idx, count=0;
+  while((idx=lower.indexOf(needle,pos))!==-1&&count<500){
+    out+=esc(sourceText.slice(pos,idx))+'<mark>'+esc(sourceText.slice(idx,idx+needle.length))+'</mark>';
+    pos=idx+needle.length; count++;
+  }
+  out+=esc(sourceText.slice(pos));
+  codeEl.innerHTML=out;
+  $('#sourceMeta').textContent=sourceUrl+' · '+(sourceText.split(/\r?\n/).length)+' lines · '+Math.round(sourceText.length/102.4)/10+' KB'+(count?' · '+count+' match'+(count>1?'es':''):' · no matches');
+}
+function viewSource(){
+  var url=normalizeUrl($('#pageUrl').value);
+  if(!url){ toast('Paste a website link first.'); return; }
+  var btn=$('#sourceBtn');
+  btn.disabled=true; btn.textContent='Loading source…';
+  fetchSource(url).then(function(txt){
+    if(!txt||txt.length<20){ toast('Could not read that page source — it may block outside readers or need a login.'); return; }
+    sourceText=txt; sourceUrl=url; currentPage=url;
+    $('#sourceSearch').value='';
+    renderSource();
+    $('#sourceMeta').textContent=url+' · '+(txt.split(/\r?\n/).length)+' lines · '+Math.round(txt.length/102.4)/10+' KB';
+    var panel=$('#sourcePanel'); panel.classList.add('show');
+    panel.scrollIntoView({behavior:'smooth',block:'start'});
+    toast('Full source code loaded.');
+  }).catch(function(){
+    toast('Could not read that page source — it may block outside readers or need a login.');
+  }).then(function(){ btn.disabled=false; btn.innerHTML='&lt;/&gt; View source'; });
+}
+
 var items=[], filter='all';
 var grid=$('#grid'), bar=$('#bar'), statsEl=$('#stats'), emptyEl=$('#empty');
 emptyEl.classList.add('show');
@@ -438,6 +517,20 @@ $('#pageUrl').addEventListener('keydown',function(e){ if(e.key==='Enter') extrac
 document.querySelectorAll('.sample').forEach(function(ch){
   ch.addEventListener('click',function(){ $('#pageUrl').value=ch.getAttribute('data-u'); extract(); });
 });
+$('#sourceBtn').addEventListener('click',viewSource);
+$('#sourceSearch').addEventListener('input',renderSource);
+$('#copySourceBtn').addEventListener('click',function(){ if(sourceText) copyText(sourceText,'Source code copied.'); });
+$('#downloadSourceBtn').addEventListener('click',function(){
+  if(!sourceText) return;
+  var host='website'; try{ host=new URL(sourceUrl).hostname.replace(/[^a-z0-9.-]+/gi,'-'); }catch(e){}
+  var a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([sourceText],{type:'text/html'}));
+  a.download=host+'-source.html';
+  document.body.appendChild(a); a.click();
+  setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); },500);
+  toast('Source file downloading.');
+});
+$('#closeSourceBtn').addEventListener('click',function(){ $('#sourcePanel').classList.remove('show'); });
 })();
 </script>
 </body>
